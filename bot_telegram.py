@@ -52,7 +52,7 @@ def utc_now() -> str:
 # ---- Configuração centralizada; segredos vêm exclusivamente do ambiente ----
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
-ADMIN_TELEGRAM_ID = os.getenv("ADMIN_TELEGRAM_ID", "5672036643").strip()
+ADMIN_TELEGRAM_ID = os.getenv("ADMIN_TELEGRAM_ID", "").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
 PORT = _env_int("PORT", 10000, minimum=1, maximum=65535)
 MAX_WORKERS = _env_int("BOT_WORKERS", 4, minimum=1, maximum=32)
