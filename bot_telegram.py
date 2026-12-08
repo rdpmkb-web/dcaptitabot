@@ -52,8 +52,10 @@ def utc_now() -> str:
 # ---- Configuração centralizada; segredos vêm exclusivamente do ambiente ----
 TELEGRAM_BOT_TOKEN = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY", "").strip()
+OPENROUTER_API_KEY = os.getenv("OPENROUTER_API_KEY", "").strip()
 ADMIN_TELEGRAM_ID = os.getenv("ADMIN_TELEGRAM_ID", "5672036643").strip()
 GROQ_MODEL = os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip() or "openai/gpt-oss-120b"
+OPENROUTER_MODEL = os.getenv("OPENROUTER_MODEL", "openrouter/free").strip() or "openrouter/free"
 PORT = _env_int("PORT", 10000, minimum=1, maximum=65535)
 MAX_WORKERS = _env_int("BOT_WORKERS", 4, minimum=1, maximum=32)
 
@@ -106,6 +108,16 @@ client_groq = (
         max_retries=2,
     )
     if GROQ_API_KEY
+    else None
+)
+client_openrouter = (
+    OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=OPENROUTER_API_KEY,
+        timeout=25.0,
+        max_retries=0,
+    )
+    if OPENROUTER_API_KEY
     else None
 )
 
@@ -363,22 +375,35 @@ def send_message(chat_id, text) -> None:
 
 
 def ask_ai(user_prompt: str) -> str:
-    if not GROQ_API_KEY or client_groq is None:
-        return "A IA ainda não está configurada. O administrador deve definir GROQ_API_KEY nas variáveis de ambiente."
-    try:
-        completion = client_groq.chat.completions.create(
-            model=GROQ_MODEL,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.2,
-            max_completion_tokens=1600,
-        )
-        return (completion.choices[0].message.content or "").strip() or "A IA não retornou conteúdo. Tente novamente."
-    except Exception:
-        log.exception("Erro ao consultar a Groq")
-        return "Não consegui consultar a IA agora. Tente novamente em instantes."
+    providers = []
+    if GROQ_API_KEY and client_groq is not None:
+        providers.append(("groq", client_groq, GROQ_MODEL))
+    if OPENROUTER_API_KEY and client_openrouter is not None:
+        providers.append(("openrouter", client_openrouter, OPENROUTER_MODEL))
+    if not providers:
+        return "A IA ainda não está configurada. Defina GROQ_API_KEY ou OPENROUTER_API_KEY nas variáveis de ambiente."
+
+    for provider_name, provider_client, model in providers:
+        try:
+            completion = provider_client.chat.completions.create(
+                model=model,
+                messages=[
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {"role": "user", "content": user_prompt},
+                ],
+                temperature=0.2,
+                max_completion_tokens=1600,
+            )
+            answer = (completion.choices[0].message.content or "").strip()
+            if answer:
+                log.info("IA respondeu usando provedor=%s", provider_name)
+                return answer
+            log.warning("Provedor de IA retornou resposta vazia: %s", provider_name)
+        except Exception as exc:
+            # Do not log prompts, answers, provider payloads, or credentials.
+            log.warning("Falha no provedor de IA=%s tipo=%s", provider_name, type(exc).__name__)
+
+    return "Não consegui consultar a IA agora. Tente novamente em instantes."
 
 
 def too_fast(uid) -> bool:
