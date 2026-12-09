@@ -393,7 +393,7 @@ def _ask_claude(user_prompt: str) -> str:
     if response.status_code >= 400:
         raise RuntimeError(f"Claude HTTP {response.status_code}")
     payload = response.json()
-    answer = "\\n".join(
+    answer = "\n".join(
         block.get("text", "") for block in payload.get("content", [])
         if isinstance(block, dict) and block.get("type") == "text"
     ).strip()
