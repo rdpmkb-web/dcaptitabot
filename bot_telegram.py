@@ -362,23 +362,104 @@ def send_message(chat_id, text) -> None:
             raise RuntimeError("Telegram sendMessage failed")
 
 
+def _ai_messages(user_prompt: str) -> list[dict[str, str]]:
+    return [
+        {"role": "system", "content": SYSTEM_PROMPT},
+        {"role": "user", "content": user_prompt},
+    ]
+
+
+def _ask_claude(user_prompt: str) -> str:
+    api_key = os.getenv("ANTHROPIC_API_KEY", "").strip()
+    model = os.getenv("ANTHROPIC_MODEL", "").strip()
+    if not api_key or not model:
+        raise RuntimeError("Claude não configurado")
+    response = requests.post(
+        "https://api.anthropic.com/v1/messages",
+        headers={
+            "x-api-key": api_key,
+            "anthropic-version": "2023-06-01",
+            "content-type": "application/json",
+        },
+        json={
+            "model": model,
+            "max_tokens": 1600,
+            "temperature": 0.2,
+            "system": SYSTEM_PROMPT,
+            "messages": [{"role": "user", "content": user_prompt}],
+        },
+        timeout=45,
+    )
+    if response.status_code >= 400:
+        raise RuntimeError(f"Claude HTTP {response.status_code}")
+    payload = response.json()
+    answer = "\n".join(
+        block.get("text", "") for block in payload.get("content", [])
+        if isinstance(block, dict) and block.get("type") == "text"
+    ).strip()
+    if not answer:
+        raise RuntimeError("Claude retornou resposta vazia")
+    return answer
+
+
+def _ask_openrouter(user_prompt: str) -> str:
+    api_key = os.getenv("OPENROUTER_API_KEY", "").strip()
+    model = os.getenv("OPENROUTER_MODEL", "").strip()
+    if not api_key or not model:
+        raise RuntimeError("OpenRouter não configurado")
+    client = OpenAI(
+        base_url="https://openrouter.ai/api/v1",
+        api_key=api_key,
+        timeout=45.0,
+        max_retries=0,
+    )
+    completion = client.chat.completions.create(
+        model=model,
+        messages=_ai_messages(user_prompt),
+        temperature=0.2,
+        max_tokens=1600,
+    )
+    answer = (completion.choices[0].message.content or "").strip()
+    if not answer:
+        raise RuntimeError("OpenRouter retornou resposta vazia")
+    return answer
+
+
 def ask_ai(user_prompt: str) -> str:
-    if not GROQ_API_KEY or client_groq is None:
-        return "A IA ainda não está configurada. O administrador deve definir GROQ_API_KEY nas variáveis de ambiente."
-    try:
-        completion = client_groq.chat.completions.create(
+    providers = []
+    if GROQ_API_KEY and client_groq is not None:
+        providers.append(("Groq", lambda: client_groq.chat.completions.create(
             model=GROQ_MODEL,
-            messages=[
-                {"role": "system", "content": SYSTEM_PROMPT},
-                {"role": "user", "content": user_prompt},
-            ],
+            messages=_ai_messages(user_prompt),
             temperature=0.2,
             max_completion_tokens=1600,
+        ).choices[0].message.content or ""))
+    if os.getenv("ANTHROPIC_API_KEY", "").strip() and os.getenv("ANTHROPIC_MODEL", "").strip():
+        providers.append(("Claude", lambda: _ask_claude(user_prompt)))
+    if os.getenv("OPENROUTER_API_KEY", "").strip() and os.getenv("OPENROUTER_MODEL", "").strip():
+        providers.append(("OpenRouter", lambda: _ask_openrouter(user_prompt)))
+
+    if not providers:
+        return (
+            "A IA não está configurada. Configure GROQ_API_KEY, "
+            "ANTHROPIC_API_KEY + ANTHROPIC_MODEL ou OPENROUTER_API_KEY + OPENROUTER_MODEL."
         )
-        return (completion.choices[0].message.content or "").strip() or "A IA não retornou conteúdo. Tente novamente."
-    except Exception:
-        log.exception("Erro ao consultar a Groq")
-        return "Não consegui consultar a IA agora. Tente novamente em instantes."
+
+    failures = []
+    for name, call_provider in providers:
+        try:
+            answer = str(call_provider()).strip()
+            if answer:
+                log.info("Provedor de IA respondeu: %s", name)
+                return answer
+            raise RuntimeError("resposta vazia")
+        except Exception as exc:
+            failures.append(name)
+            # Log provider and exception type only; never log prompts, answers or credentials.
+            log.warning("Falha no provedor de IA %s (%s)", name, type(exc).__name__)
+
+    log.error("Todos os provedores de IA configurados falharam: %s", ", ".join(failures))
+    return "Não consegui consultar a IA agora. Tente novamente em instantes."
 
 
 def too_fast(uid) -> bool:
